@@ -5,3 +5,10 @@ node_modules/
 *.csv
 *.log
 .vercel/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.nicegui/
+.ruff_cache/
+.migration/
