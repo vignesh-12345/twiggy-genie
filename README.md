@@ -41,6 +41,7 @@ npm test
 npm run eval
 npm run advanced
 npm run matrix
+npm run delivery
 ```
 
 Open http://localhost:3000. No model key or database installation is required. Node's built-in SQLite may print an experimental warning. Optional environment variables are PORT, DB_PATH (default genie.sqlite) and TEST_URL (run the test harness against your own deployed URL). Tests otherwise start an isolated, in-memory server on a random port.
@@ -98,7 +99,7 @@ IDs 5, 15, 20, 29 and 34 still fail the original first-turn outcome. Open local 
 
 ### Additional tests
 
-Run `npm run verify` for all suites. The original eval.js and dataset are unchanged. The following are separate checks, not additional first-turn successes.
+Run `npm run verify` for the fast suites. Run `npm run delivery` separately for a real-time, one-minute test of all five stages over one authenticated event stream. Set TEST_URL to test a deployed service. The original eval.js and dataset are unchanged. The following are separate checks, not additional first-turn successes.
 
 - **5/5 explicit gift follow-ups** in advanced.js. Each case verifies local unavailability against raw JSON, checks every quoted price, rejects a bare yes, supplies a new recipient in a supported city, verifies the preview and completes the required confirmations. Four also test a user-selected local substitute. In Hyderabad the cheapest eligible local dish costs ₹184, above the ₹150 cap. No substitution is made there.
 - **96,000 cart policy checks** in matrix.js. All 3,000 IDs × four diets × seven single-allergen exclusions plus the empty exclusion set. 51,574 permitted and 44,426 denied as expected. These are direct commerce function checks with each restaurant's own city.

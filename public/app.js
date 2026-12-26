@@ -18,7 +18,13 @@ function button(parent, label, action, cls) {
   b.onclick = action;
   return b;
 }
-async function api(path, body, method = body ? "POST" : "GET", stream = false) {
+async function api(
+  path,
+  body,
+  method = body ? "POST" : "GET",
+  stream = false,
+  signal,
+) {
   const r = await fetch("/api/" + path, {
     method,
     headers: {
@@ -26,7 +32,9 @@ async function api(path, body, method = body ? "POST" : "GET", stream = false) {
       "Content-Type": "application/json",
       Accept: stream ? "text/event-stream" : "application/json",
     },
-    body: JSON.stringify(body),
+    signal,
+    cache: "no-store",
+    body: method === "GET" ? undefined : JSON.stringify(body),
   });
   if (!r.ok)
     throw Error(
@@ -35,13 +43,14 @@ async function api(path, body, method = body ? "POST" : "GET", stream = false) {
     );
   return stream ? r : r.json();
 }
-async function events(r, handle) {
+async function events(r, handle, heartbeat = () => {}) {
   const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "";
   while (true) {
     const { value, done } = await reader.read();
     if (done) break;
-    buffer += value;
+    heartbeat();
+    buffer = (buffer + value).replaceAll("\r\n", "\n");
     const blocks = buffer.split("\n\n");
     buffer = blocks.pop();
     for (const s of blocks)
@@ -54,7 +63,56 @@ function message(text, cls = "") {
   $("feed").scrollTop = $("feed").scrollHeight;
   return m;
 }
+const stages = [
+  "PLACED",
+  "ACCEPTED",
+  "PREPARING",
+  "OUT_FOR_DELIVERY",
+  "DELIVERED",
+];
+const labels = [
+  "Placed",
+  "Accepted",
+  "Preparing",
+  "Out for delivery",
+  "Delivered",
+];
+const activeOrder = (o) =>
+  stages.includes(o.status) && o.status !== "DELIVERED";
+function trackDelivery(s) {
+  const panel = $("tracker");
+  const order = s.orders.find(activeOrder) ?? s.orders[0];
+  panel.hidden =
+    !order ||
+    order.status === "CANCELLED" ||
+    (!activeOrder(order) && s.cart.total > 0);
+  if (panel.hidden) return;
+  const index = stages.indexOf(order.status);
+  panel.replaceChildren();
+  const header = el(panel, "div", "", "row");
+  el(header, "b", order.restaurant + " · " + labels[index]);
+  el(
+    header,
+    "small",
+    activeOrder(order) ? "Demo · 15s per stage" : "Delivery complete",
+  );
+  const line = el(panel, "ol");
+  labels.forEach((label, i) => {
+    const item = el(line, "li", label, i <= index ? "done" : "");
+    if (i === index && activeOrder(order))
+      item.setAttribute("aria-current", "step");
+  });
+}
 function render(s) {
+  if (state?.snapshot > s.snapshot) return;
+  if (
+    state &&
+    JSON.stringify({ ...state, snapshot: 0 }) ===
+      JSON.stringify({ ...s, snapshot: 0 })
+  ) {
+    state = s;
+    return;
+  }
   const p = s.profile,
     c = s.cart,
     b = $("basket");
@@ -76,10 +134,22 @@ function render(s) {
   if (state)
     for (const o of s.orders) {
       const old = state.orders.find((a) => a.order_id === o.order_id);
-      if (old && old.status !== o.status)
-        message(o.restaurant + " · " + o.status.replaceAll("_", " "));
+      if (!old || old.status === o.status) continue;
+      if (o.status === "CANCELLED") {
+        message(o.restaurant + " · Cancelled");
+        continue;
+      }
+      // Reconstruct missed stages from the confirmed server state after a tab sleeps.
+      for (
+        let i = stages.indexOf(old.status) + 1;
+        i <= stages.indexOf(o.status);
+        i++
+      ) {
+        message(o.restaurant + " · " + labels[i], "delivery");
+      }
     }
   state = s;
+  trackDelivery(s);
   $("locationBtn").textContent = p.city + " ▾";
   $("account").textContent = localStorage.member ? "Profile" : "Sign in";
   $("prefs").textContent =
@@ -297,6 +367,10 @@ async function send(q) {
     box.textContent = e.message;
   } finally {
     busy = false;
+    if (queued) {
+      render(queued);
+      queued = null;
+    }
   }
 }
 $("compose").onsubmit = (e) => {
@@ -409,6 +483,34 @@ $("sound").onclick = () => {
   speak = !speak;
   $("sound").textContent = "Read aloud · " + (speak ? "On" : "Off");
 };
+let queued = null,
+  lastFrame = 0,
+  liveController,
+  polling = false;
+function receive(s) {
+  if (busy) {
+    if (!queued || queued.snapshot < s.snapshot) queued = s;
+  } else render(s);
+}
+async function refreshState() {
+  if (polling) return;
+  polling = true;
+  try {
+    receive(
+      await api("state", undefined, "GET", false, AbortSignal.timeout(8000)),
+    );
+    $("syncNotice").hidden = true;
+  } catch (e) {
+    const notice = $("syncNotice");
+    notice.hidden = false;
+    notice.textContent =
+      e.message === "Sign in again"
+        ? "Session expired. Reload to start a new session."
+        : "Reconnecting to delivery updates…";
+  } finally {
+    polling = false;
+  }
+}
 async function start() {
   if (token)
     try {
@@ -425,13 +527,38 @@ async function start() {
     render(await api("state"));
   }
   if (inviteCode) await openLibrary(true);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) refreshState();
+  });
+  window.addEventListener("online", refreshState);
+  // The stream is primary. Poll independently while an order is in flight so a
+  // buffering proxy or broken stream cannot leave checkout frozen.
+  setInterval(() => {
+    const stale = Date.now() - lastFrame > 9000;
+    if (stale) liveController?.abort();
+    if (stale || state.orders.some(activeOrder)) refreshState();
+  }, 4000);
   while (true) {
+    liveController = new AbortController();
+    lastFrame = Date.now();
     try {
-      await events(await api("events", null, "GET", true), (s) => {
-        if (!busy) render(s);
+      const response = await api(
+        "events",
+        undefined,
+        "GET",
+        true,
+        liveController.signal,
+      );
+      await events(response, receive, () => {
+        lastFrame = Date.now();
+        $("syncNotice").hidden = true;
       });
-    } catch {}
-    await new Promise((resolve) => setTimeout(resolve, 4000));
+    } catch (error) {
+      if (error.name !== "AbortError")
+        console.warn("Delivery stream interrupted", error.message);
+    }
+    refreshState();
+    await new Promise((resolve) => setTimeout(resolve, 3000));
   }
 }
 const inviteCode = location.hash.match(/^#join=([a-f0-9]{64})$/)?.[1];

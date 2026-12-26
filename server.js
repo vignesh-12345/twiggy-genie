@@ -51,8 +51,12 @@ function change(id, fn) {
 }
 const read = (id) =>
   JSON.parse(sql("SELECT data FROM users WHERE id=?").get(id).data);
+let lastSnapshot = 0;
 function state(u) {
+  // Distinguish older in-flight responses from the latest committed snapshot.
+  lastSnapshot = Math.max(lastSnapshot + 1, Date.now());
   return {
+    snapshot: lastSnapshot,
     profile: u.profile,
     cart: cart(u),
     orders: u.orders.slice(0, 10).map((o) => ({ ...o, status: status(o) })),
@@ -68,7 +72,12 @@ function state(u) {
 const app = express();
 app.disable("x-powered-by");
 if (process.env.RENDER) app.set("trust proxy", 1);
-app.use(express.static("public"), express.json({ limit: "24kb" }));
+app.use(
+  express.static("public", {
+    setHeaders: (res) => res.setHeader("Cache-Control", "no-cache"),
+  }),
+  express.json({ limit: "24kb" }),
+);
 app.get("/health", (_, res) => res.json({ ok: true }));
 app.use((req, res, next) => {
   res.set("Cache-Control", "no-store");
@@ -299,7 +308,7 @@ function send(res, obj) {
 app.get("/api/events", (req, res) => {
   stream(res);
   let previous = "";
-  const timer = setInterval(() => {
+  function push() {
     if (
       !sql("SELECT uid FROM sessions WHERE hash=? AND expires>?").get(
         req.hash,
@@ -308,12 +317,14 @@ app.get("/api/events", (req, res) => {
     )
       return res.end();
     const latest = state(read(req.uid)),
-      serialized = JSON.stringify(latest);
+      serialized = JSON.stringify({ ...latest, snapshot: undefined });
     if (previous !== serialized) send(res, latest);
     else res.write(": keepalive\n\n");
     previous = serialized;
-  }, 2500);
+  }
+  const timer = setInterval(push, 2000);
   res.on("close", () => clearInterval(timer));
+  push();
 });
 app.post("/mcp", async (req, res) => {
   const server = new McpServer({ name: "twiggy-genie", version: "1.0.0" });

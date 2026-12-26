@@ -248,6 +248,57 @@ aside {
   padding: 15px 4px;
   gap: 17px;
 }
+#tracker {
+  background: #20392a;
+  color: white;
+  border-radius: 18px;
+  padding: 14px 18px;
+  margin-bottom: 4px;
+}
+#tracker small {
+  color: #d8edca;
+  font-size: 12px;
+}
+#tracker ol {
+  margin: 12px 0 0;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 5px;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  line-height: 1.25;
+}
+#tracker li {
+  border-top: 5px solid #567060;
+  color: #ced9d1;
+  padding-top: 6px;
+}
+#tracker .done {
+  border-color: #bbed88;
+  color: #dcf9bb;
+}
+#tracker [aria-current] {
+  border-color: #ff995e;
+  font-weight: 700;
+  color: white;
+}
+#syncNotice {
+  font-size: 13px;
+  color: #934315;
+  padding: 6px 12px;
+  background: #fff1dd;
+}
+@media (max-width: 540px) {
+  #tracker {
+    padding: 10px 12px;
+    font-size: 13px;
+  }
+  #tracker ol,
+  #tracker small {
+    font-size: 10px;
+  }
+}
 #welcome {
   text-align: center;
   margin: auto;
