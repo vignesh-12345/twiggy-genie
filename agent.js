@@ -58,11 +58,35 @@ export function respond(u, text) {
       "preview",
     );
   }
-  const t = text
+  let t = text
     .toLowerCase()
     .trim()
     .replace(/[.!?]+$/, "")
     .replace(/biryanis/g, "biryani")
+    .replace(/\b(?:a couple of|a pair of)\b/g, "two")
+    .replace(/\bone more of the same\b/g, "add another")
+    .replace(
+      /\b(?:not more than|no more than|less than|at most|up to|a maximum of)\b/g,
+      "under",
+    )
+    .replace(/\bhalf an hour\b/g, "30 minutes")
+    .replace(/\b(?:groundnuts?|moongphali)\b/g, "peanut")
+    .replace(
+      /\b(?:milk|lactose)\s*(?:allergy|intolerant|free)\b/g,
+      "without dairy",
+    )
+    .replace(
+      /\b(?:allergy to|can't have|cannot have|exclude|don't include|hold the)\b/g,
+      "without",
+    )
+    .replace(
+      /\b(peanuts?|eggs?|soy|shellfish|dairy|tree nuts?|gluten|nuts?) allergy\b/g,
+      "without $1",
+    )
+    .replace(
+      /\b(?:without|no|allergic to|avoid) (?:any )?milk\b/g,
+      "without dairy",
+    )
     .replace(/\b(biriyani|briyani)\b/g, "biryani")
     .replace(/\b(dosa|idli|thali|brownie|paratha|dessert|roll|salad)s\b/g, "$1")
     .replace(
@@ -80,6 +104,7 @@ export function respond(u, text) {
       "under $1",
     )
     .replace(/shakahari|pure veg/g, "vegetarian")
+    .replace(/^(?:ise |isko )?do (?:kar do|kardo)$/, "make it two")
     .replace(/kar do|kardo|de do|bata do|chahiye|mujhe|please do/g, "")
     .replace(/(?:do|2) (?:logon|logo|log) ke liye/g, "for two")
     .replace(/^(?:ise |isko )?do (?:karo|karna)$/, "make it two")
@@ -117,11 +142,17 @@ export function respond(u, text) {
         "placed",
       );
     }
+    const question = u.question?.expires > Date.now() ? u.question : null;
+    u.question = null;
     u.pending = null;
     u.offer = null;
     if (/^(no|nope|nahi|stop|cancel)$/.test(t))
       return reply("Checkout stopped. Your items are still in the cart.");
-    if (/track|status|cancel.*order/.test(t)) {
+    if (
+      /track|status|cancel.*order|where(?:'s| is) (?:my |the )?(?:food|order|delivery)|how long (?:until|till|will)|order kab/.test(
+        t,
+      )
+    ) {
       if (!u.orders.length) return reply("No orders yet.");
       const o = call(t.includes("cancel") ? "cancel_order" : "track_order", {
         order_id: u.orders[0].order_id,
@@ -130,6 +161,16 @@ export function respond(u, text) {
     }
     const c = call("view_cart"),
       last = c.items.at(-1);
+    const answer = question && exact(t);
+    if (answer && c.items.some((d) => d.name.toLowerCase().includes(answer))) {
+      if (question.kind === "quantity")
+        t = "make it " + question.count + " " + t;
+      if (question.kind === "remove") t = "remove " + t;
+      if (question.kind === "swap")
+        t = "swap " + t + " for " + question.replacement;
+    } else if (question?.kind === "replacement" && answer) {
+      t = "swap " + question.name + " for " + t;
+    }
     if (/clear|empty cart/.test(t)) {
       for (const d of c.items)
         call("add_to_cart", { dish_id: d.id, quantity: 0 });
@@ -143,58 +184,91 @@ export function respond(u, text) {
       ? c.items.find((d) => d.name.toLowerCase().includes(named))
       : last;
     if (/remove|delete/.test(t)) {
-      if (!target || (!named && c.items.length > 1))
+      if (!target || (!named && c.items.length > 1)) {
+        if (last) u.question = { kind: "remove", expires: Date.now() + 300000 };
         return ask("Which dish should I remove?");
+      }
       return call("add_to_cart", { dish_id: target.id, quantity: 0 }).total
         ? preview()
         : reply("Cart cleared.");
     }
     if (
-      /make (it|that) (?:\d+|one|two|three|four|five|ten)|change quantity|^(\d+|two|three|do|teen)( please)?$/.test(
+      /make (it|that) (?:\d+|one|two|three|four|five|ten)|change quantity|^(\d+|two|three|do|teen)( please)?$|^(add another|double it)$/.test(
         t,
       )
     ) {
-      if (!last)
-        return ask("Which dish would you like, and from which cuisine?");
+      const count =
+        t === "add another"
+          ? (last?.quantity ?? 0) + 1
+          : t === "double it"
+            ? (last?.quantity ?? 1) * 2
+            : quantity(t);
+      if (!count || count > 99)
+        return ask("How many portions would you like, from 1 to 99?");
+      if (!last) {
+        u.question = { kind: "newDish", count, expires: Date.now() + 300000 };
+        return ask("Which dish would you like " + count + " portions of?");
+      }
+      if (!target || (!named && c.items.length > 1)) {
+        u.question = { kind: "quantity", count, expires: Date.now() + 300000 };
+        return ask(
+          "Which cart item should I change to " + count + " portions?",
+        );
+      }
       if (
-        last.price * quantity(t) + c.total - last.price * last.quantity >
+        target.price * count + c.total - target.price * target.quantity >
         (u.filters?.limit ?? Infinity)
       )
         return refuse(
           "That exceeds your requested amount. Try fewer portions.",
         );
       call("add_to_cart", {
-        dish_id: last.id,
+        dish_id: target.id,
         set: true,
-        quantity: quantity(t),
+        quantity: count,
       });
       return preview();
     }
     const swap =
       /swap|replace|instead/.test(t) ||
       (!!last && /less spicy|milder|kam spicy/.test(t));
-    if (swap && (!target || (!named && c.items.length > 1)))
+    if (swap && (!target || (!named && c.items.length > 1))) {
+      if (last)
+        u.question = {
+          kind: "swap",
+          replacement: t.split(/\b(?:for|with|to)\b/).at(-1),
+          expires: Date.now() + 300000,
+        };
       return ask("Which dish should I replace?");
+    }
     const usual = /usual|reorder|same as last/.test(t);
-    const past = u.orders.find((o) => !o.cancelled)?.items.at(-1);
+    const past = u.orders
+      .find((o) => !o.cancelled && o.delivery_city === u.profile.city)
+      ?.items.at(-1);
     if (usual && !past) return ask("No previous order yet. What do you like?");
     const shop = shops.find((r) =>
       new RegExp(r.name.toLowerCase() + "\\b").test(t),
     );
+    const previous = question?.kind === "choice" ? question.policy : null;
+    const quantityText = (shop ? t.replace(shop.name.toLowerCase(), "") : t)
+      .replace(/\d(?:\.\d)?\+?\s*(?:stars?|rated|rating)/g, "")
+      .replace(
+        /(?:under|below|within|₹|budget|rs\.?|max|up to|less than)\s*₹?\s*\d+|\d+\s*(?:ke andar|minutes?|mins?)|[a-z]+ \d+,/g,
+        "",
+      );
     const q = swap
       ? target.quantity
       : usual
         ? past.quantity
-        : quantity(
-            (shop ? t.replace(shop.name.toLowerCase(), "") : t)
-              .replace(/\d(?:\.\d)?\+?\s*(?:stars?|rated|rating)/g, "")
-              .replace(
-                /(?:under|below|within|₹|budget|rs\.?|max|up to|less than)\s*₹?\s*\d+|\d+\s*(?:ke andar|minutes?|mins?)|[a-z]+ \d+,/g,
-                "",
-              ),
-          );
+        : (question?.kind === "newDish" || previous) &&
+            !/\b(?:one|two|three|four|five|ten|ek|do|teen|\d+)\b/.test(
+              quantityText,
+            )
+          ? question.count
+          : quantity(quantityText);
     const limit = Math.min(
       last ? (u.filters?.limit ?? Infinity) : Infinity,
+      previous?.limit ?? Infinity,
       Number(
         t.match(
           /(?:under|below|within|budget|₹|rs\.?|max|up to|less than)\s*₹?\s*(\d+)(?!\d|\s*min)/,
@@ -206,7 +280,7 @@ export function respond(u, text) {
     );
     const remaining =
       limit - c.total + (swap ? target.quantity * target.price : 0);
-    const f = last ? { ...u.filters?.constraints } : {};
+    const f = { ...u.filters?.constraints, ...previous?.constraints };
     const excluded = allergy.filter((a) =>
       new RegExp(
         "(no |without |allergic to |avoid |free of )[^,.]{0,25}" +
@@ -216,8 +290,20 @@ export function respond(u, text) {
           "s?[ -]free",
       ).test(t),
     );
-    if (/no nuts|nut.free|without nuts/.test(t))
+    if (
+      /\b(?:no|without|allergic to|avoid) (?:any )?nuts?\b|\bnuts?[ -]free\b/.test(
+        t,
+      )
+    )
       excluded.push("peanut", "tree_nut");
+    if (
+      /\b(?:no|without|allergic to|avoid) (?:cashews?|almonds?|walnuts?|pistachios?)\b/.test(
+        t,
+      )
+    )
+      excluded.push("tree_nut");
+    if (/\b(?:no|without|allergic to|avoid) (?:prawns?|shrimp|crab)\b/.test(t))
+      excluded.push("shellfish");
     f.exclude_allergens = [
       ...new Set([...(f.exclude_allergens ?? []), ...excluded]),
     ];
@@ -228,13 +314,39 @@ export function respond(u, text) {
     )
       f.diet = "veg";
     const minutes = t.match(/(\d+)\s*min/);
-    if (minutes) f.max_eta_minutes = +minutes[1];
+    if (minutes)
+      f.max_eta_minutes = Math.min(f.max_eta_minutes ?? Infinity, +minutes[1]);
     const constraints = { ...f };
     if (!swap && !compatible(c, constraints))
       return refuse(
         "Your existing cart conflicts with the new restrictions. Please remove those items first.",
       );
     const policy = { constraints, ...(Number.isFinite(limit) && { limit }) };
+    const alternatives = t
+      .split(/\s+(?:or|ya)\s+/)
+      .map(exact)
+      .filter(Boolean);
+    if (new Set(alternatives).size > 1) {
+      u.question = {
+        kind: "choice",
+        count: q,
+        policy,
+        expires: Date.now() + 300000,
+      };
+      return ask(
+        "Which would you prefer, " +
+          [...new Set(alternatives)].join(" or ") +
+          "?",
+      );
+    }
+    if (
+      /\b(?:pizza|burgers?|pasta|sushi|tacos?|ramen|shawarma|sandwich|mom[o]s?|ice cream)\b/.test(
+        t,
+      )
+    )
+      return refuse(
+        "I can’t find that dish in this catalogue. Try Explore menus to see available choices.",
+      );
     if (!q || q > 99)
       return ask("How many portions would you like, from 1 to 99?");
     if (
@@ -248,7 +360,12 @@ export function respond(u, text) {
       f.veg_type = "nonveg";
     }
     if (/\b(no|without|avoid) non[ -]?veg/.test(t)) f.veg = true;
-    if (/lunch|breakfast|dinner|meal/.test(t) && !/dessert|sweet/.test(t))
+    if (
+      (/lunch|breakfast|dinner|meal/.test(t) ||
+        (swap &&
+          !/chikki|jamun|rasmalai|custard|brownie/i.test(target.name))) &&
+      !/dessert|sweet|jamun|rasmalai|chikki|custard|brownie/.test(t)
+    )
       f.savoury = true;
     const stars = t.match(/\b([1-5](?:\.\d)?)\+?\s*(?:stars?|rated|rating)/);
     if (stars) f.min_rating = +stars[1];
@@ -269,6 +386,18 @@ export function respond(u, text) {
       .replace(/\begg[ -]free\b/g, "");
     let query = usual ? past.name : exact(positive);
     if (swap && phrase === t && /less spicy|milder/.test(t)) query = undefined;
+    if (
+      swap &&
+      !query &&
+      !/less spicy|milder|kam spicy|something else|anything else/.test(t)
+    ) {
+      u.question = {
+        kind: "replacement",
+        name: target.name.toLowerCase(),
+        expires: Date.now() + 300000,
+      };
+      return ask("What should I replace " + target.name + " with?");
+    }
     if (!shop && /\bfrom [\w ]+\d+/.test(t))
       return refuse(
         "That restaurant isn’t listed here. Try another restaurant.",
@@ -327,8 +456,15 @@ export function respond(u, text) {
       !/spicy|mild|lunch|dinner|breakfast|jain|food|recommend|surprise|cheap|kuch|vegetarian|under|light/.test(
         t,
       )
-    )
+    ) {
+      u.question = {
+        kind: "choice",
+        count: q,
+        policy,
+        expires: Date.now() + 300000,
+      };
       return ask("What dish or cuisine are you in the mood for?");
+    }
     if (query) f.query = query;
     const canOffer = !last && !shop && !usual;
     if (browse && canOffer) {

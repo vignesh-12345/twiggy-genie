@@ -163,6 +163,7 @@ export function resetCart(u) {
   u.gift = null;
   u.offer = null;
   u.group = null;
+  u.question = null;
 }
 function eta(r, d, p) {
   const [lat, lng] = cities[p.city],
@@ -309,12 +310,14 @@ export function run(u, name, args = {}) {
       u.cart = next;
     } else resetCart(u);
     u.offer = null;
+    u.question = null;
     u.pending = null;
   }
   const c = cart(u);
   if (name === "view_cart" || name === "add_to_cart") return c;
   if (name === "preview_order") {
     check(c.total, "Your cart is empty");
+    u.question = null;
     u.pending = {
       confirmation_id: randomUUID(),
       expires_at: Date.now() + 300000,

@@ -12,8 +12,9 @@
     "eval": "node --experimental-sqlite eval.js",
     "advanced": "node --experimental-sqlite advanced.js",
     "delivery": "node --experimental-sqlite delivery.test.js",
+    "checklist": "node --experimental-sqlite checklist.test.js",
     "matrix": "node matrix.js",
-    "verify": "npm test && npm run advanced && npm run eval && npm run matrix"
+    "verify": "npm test && npm run checklist && npm run advanced && npm run eval && npm run matrix"
   },
   "engines": {
     "node": "22.x"

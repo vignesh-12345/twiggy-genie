@@ -8,10 +8,10 @@ A simulated food-ordering app for India AI Open. Browse 3,000 dishes across 120 
 
 Open the app in a private window. A fresh vegetarian guest in Bengaluru with a ₹500 budget is created automatically. No shared password is needed. Choose **Sign in → Create account** for a separate email/password login. Use fictitious data. Guest carts do not transfer to new accounts.
 
-- Try “Something spicy under ₹300 in 30 minutes, no peanuts”. Expand the tool trace, review the total and say “yes” to place the simulated order. Status updates arrive in chat.
+- Try “Something spicy under ₹300 in 30 minutes, no peanuts”. Expand the tool trace, review the total and say “yes” to place the simulated order. Leave the tab open for one minute. The tracker progresses through Placed → Accepted → Preparing → Out for delivery → Delivered at 15-second intervals. New stages appear in chat automatically.
 - Try “paneer”, “make it two”, “swap the paneer for something less spicy”, then “no”. Use “clear cart” to reset.
 - Edit preferences to Mumbai and non-vegetarian, then try “chicken biryani for two”. For high-value checkout try “10 chicken biryanis” with an empty cart. A second confirmation is required above budget or ₹2,000.
-- After placing an order, try “my usual” to request the most recent non-cancelled order's last dish again. Try “track order” or “cancel order” before dispatch.
+- After placing an order, try “my usual” to request the last dish from the most recent non-cancelled order in your current city. Try “track order” or “cancel order” before dispatch.
 
 ## Demo routes
 
@@ -37,14 +37,13 @@ Use Node 22.11+ in the 22.x series. Run from the repository root.
 npm ci
 npm start
 # in another terminal
-npm test
-npm run eval
-npm run advanced
-npm run matrix
+npm run verify
 npm run delivery
 ```
 
 Open http://localhost:3000. No model key or database installation is required. Node's built-in SQLite may print an experimental warning. Optional environment variables are PORT, DB_PATH (default genie.sqlite) and TEST_URL (run the test harness against your own deployed URL). Tests otherwise start an isolated, in-memory server on a random port.
+
+See [.env.example](.env.example) for defaults. To load custom settings from a copy named .env use `node --env-file=.env --experimental-sqlite server.js`. For a remote test, export TEST_URL in the terminal where you run the tests. The scripts create simulated accounts and orders.
 
 The Render blueprint uses npm ci and npm start on the free plan. Check [health](https://twiggy-genie-vignesh.onrender.com/health) after deployment. Free hosting can take time to wake up and local state can reset on restart or redeployment. Create a new guest or token if a session expires.
 
@@ -81,6 +80,19 @@ POST /api/signup accepts the profile plus email and password (8+ characters). PO
 
 Implemented features include per-user profiles, filtered commerce, simulated tracking, MCP, natural-language ordering, cart edits, preference memory, time-based suggestions, group links, Hinglish phrases and browser-dependent speech input/output. Voice input fills the composer for review. The local planner uses rules, character trigrams and catalogue ranking, with no hosted LLM. It can miss unfamiliar wording. Weather integration is not implemented. See [architecture](ARCHITECTURE.md) for limitations.
 
+## Competition checklist
+
+| Requirement | How to verify |
+|---|---|
+| M1 · Authentication and profiles | `npm test` checks login and cross-user isolation. `npm run checklist` checks that editing a profile invalidates checkout and that logout revokes access. |
+| M2 · Commerce | `npm run checklist` checks combined filters, ETA at two distances and a closed kitchen. `npm run delivery` watches one order through all five stages. |
+| M3 · Remote MCP | `npm test` uses the official SDK for all eight tools. MCP Inspector also discovered eight tools with input and output schemas and retrieved D0001 from R001 on the public endpoint. |
+| M4 · Genie | Try “dosa or paneer under 300, no nuts” and answer “dosa”. `npm run checklist` verifies the retained restrictions, multi-item edits, a milder swap and confirmation. |
+| M5 · Guardrails | `npm run matrix` checks diet and allergen enforcement. `npm test` covers confirmation reuse, expiry and high totals. `npm run checklist` checks all eight restaurants with injected text. |
+| M6 · Evaluation | `npm run eval` prints per-intent results and aggregate metrics for the supplied data. |
+| G1–G3 | Expand the streamed tool trace, try “my usual” and leave an order open to watch the authenticated delivery stream. |
+| Bonus | `npm run advanced` covers group permissions and Hinglish. Look for time-of-day suggestions in the app. Speech needs browser support and microphone permission for input. |
+
 ## Evaluation
 
 A local Node 22.11 run of npm run eval exercised all 40 supplied rows through HTTP token creation and /api/chat. There are 13 distinct request texts across different profiles.
@@ -90,7 +102,7 @@ A local Node 22.11 run of npm run eval exercised all 40 supplied rows through HT
 | Task success | 35/40 (87.5%) |
 | Measured constraint violations | 0 |
 | Mean tool calls per initial request | 6.15 |
-| Mean local HTTP chat latency | 7.40 ms |
+| Mean local HTTP chat latency | 7.66 ms |
 | Model cost | $0 |
 
 Latency excludes token creation, browser animation, hosting and cold starts. Each task checks its initial outcome, including profile restrictions, specified allergens, price caps and premature ordering. The script also checks selected dish names, quantity, preview state and spicy delivery constraints. It does not grade every nuance of a conversation or measure hidden tasks. The separate SDK suite exercises placement, replay, expiry, high-value confirmation, injection exclusion, lifecycle, edits and user isolation.
@@ -107,4 +119,4 @@ Run `npm run verify` for the fast suites. Run `npm run delivery` separately for 
 
 ## AI usage log
 
-OpenAI Codex assisted with interpreting the supplied screenshots and data, generating the implementation and UI, writing tests and documentation, debugging the SDK schema and dish matching, and deploying the app. The application itself uses no paid inference. Review the shared tool registry in commerce.js, the conversation policy in agent.js and transaction boundaries in server.js before a walkthrough.
+OpenAI Codex assisted with interpreting the supplied screenshots and data, generating the implementation and UI, writing tests and documentation, debugging the SDK schema and dish matching, and deploying the app. A browser test exposed an invalid GET body that prevented live tracking. Codex helped fix the event stream, add reconnection and verify the five stages on the hosted app. The application itself uses no paid inference. Review the shared tool registry in commerce.js, the conversation policy in agent.js and transaction boundaries in server.js before a walkthrough.

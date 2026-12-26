@@ -374,6 +374,10 @@ aside {
 .send:hover {
   background: #c64316;
 }
+#voice.listening {
+  background: #ffdfce;
+  color: #9a3517;
+}
 .fine {
   font-size: 12px;
   margin-top: 6px;

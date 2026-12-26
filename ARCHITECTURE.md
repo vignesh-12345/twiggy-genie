@@ -23,7 +23,7 @@ Each user document contains a profile, cart keyed by dish ID, active chat constr
 
 ## Decisions in the ordering path
 
-1. Recognize a confirmation, cancellation, tracking request or cart edit before looking for new dishes. A vague request or a quantity without an item triggers one question.
+1. Recognize a confirmation, cancellation, tracking request or cart edit before looking for new dishes. A vague request, a quantity without a dish or an edit with multiple possible targets triggers one question. The user document holds the question for up to five minutes, including any parsed choice restrictions or pending count. The next answer resolves the request. Cart and profile changes invalidate the question. A question cannot authorize checkout.
 2. Extract dish names, quantity, time, spice and cost constraints. Intersect them with the profile. Search open kitchens in the delivery city, inspect up to five matching menus and rank dishes by rating, price and ETA. The agent uses the same typed tool functions in-process as external MCP callers.
 3. Compute straight-line travel with a local latitude/longitude approximation at 20 km/h rounded up. Add prep time. The slowest dish determines cart ETA. The is_open dataset flag controls availability.
 4. Recheck the diet and allergens at every cart read and write. Vegetarian excludes eggs. Jain also requires jain_friendly. Eggetarian excludes nonveg. One cart uses one restaurant. Swap validates the replacement before committing.

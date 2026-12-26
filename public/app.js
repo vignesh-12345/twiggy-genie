@@ -293,7 +293,7 @@ function render(s) {
   );
 }
 async function send(q) {
-  if (busy || !q.trim()) return;
+  if (busy || !state || !q.trim()) return;
   busy = true;
   document.querySelectorAll("#feed button").forEach((b) => {
     if (!b.closest("#welcome")) b.disabled = true;
@@ -365,6 +365,7 @@ async function send(q) {
     );
   } catch (e) {
     box.textContent = e.message;
+    if (e.message === "Sign in again") await refreshState();
   } finally {
     busy = false;
     if (queued) {
@@ -431,7 +432,11 @@ $("account").onclick = () =>
 $("switch").onclick = () => openSettings(mode === "login" ? "signup" : "login");
 $("close").onclick = () => $("modal").close();
 $("logout").onclick = async () => {
-  await api("logout", {});
+  try {
+    await api("logout", {});
+  } catch (error) {
+    if (error.message !== "Sign in again") throw error;
+  }
   delete localStorage.token;
   delete localStorage.member;
   location.reload();
@@ -470,9 +475,18 @@ for (const k of ["endpoint", "token"])
   };
 const Voice = window.SpeechRecognition || window.webkitSpeechRecognition;
 $("voice").hidden = !Voice;
+$("sound").hidden = !("speechSynthesis" in window);
 $("voice").onclick = () => {
   const v = new Voice();
   v.lang = "en-IN";
+  v.onstart = () => {
+    $("voice").title = "Listening…";
+    $("voice").classList.add("listening");
+  };
+  v.onend = () => {
+    $("voice").title = "Speak";
+    $("voice").classList.remove("listening");
+  };
   v.onresult = (e) => {
     $("prompt").value = e.results[0][0].transcript;
   };
@@ -503,9 +517,32 @@ async function refreshState() {
   } catch (e) {
     const notice = $("syncNotice");
     notice.hidden = false;
+    // A free host can replace its local database. Never retry a purchase or
+    // silently restore a signed-in identity after an invalid session.
+    if (
+      e.message === "Sign in again" &&
+      !localStorage.member &&
+      localStorage.token === token
+    ) {
+      try {
+        const fresh = await api("eval/token", state.profile);
+        token = localStorage.token = fresh.token;
+        const current = await api("state");
+        queued = null;
+        state = null;
+        render(current);
+        notice.textContent =
+          "Guest session renewed. Check your preferences and start a fresh cart.";
+        message(notice.textContent);
+        return;
+      } catch {
+        notice.textContent = "Reconnecting to your guest session…";
+        return;
+      }
+    }
     notice.textContent =
       e.message === "Sign in again"
-        ? "Session expired. Reload to start a new session."
+        ? "Session expired. Please sign in again."
         : "Reconnecting to delivery updates…";
   } finally {
     polling = false;
@@ -527,6 +564,7 @@ async function start() {
     render(await api("state"));
   }
   if (inviteCode) await openLibrary(true);
+  $("prompt").disabled = false;
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) refreshState();
   });

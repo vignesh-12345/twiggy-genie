@@ -1,6 +1,7 @@
 node_modules/
 *.sqlite*
 .env*
+!.env.example
 *.csv
 *.log
 .vercel/
