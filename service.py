@@ -1,5 +1,6 @@
 """Persistence, session ownership and atomic operations shared by the web UI and API."""
 
+import base64
 import hashlib
 import hmac
 import json
@@ -12,6 +13,7 @@ from contextlib import contextmanager
 from threading import RLock
 from urllib.parse import urlsplit
 
+from cryptography.fernet import Fernet, InvalidToken
 from pydantic import Field
 from sqlalchemy import create_engine
 from sqlalchemy.engine import URL
@@ -161,8 +163,14 @@ def join_group(u, visitor, params):
 
 
 class Store:
-    def __init__(self, path):
+    def __init__(self, path, recovery_secret=None):
         self.lock = RLock()
+        self.recovery = None
+        if recovery_secret:
+            if len(recovery_secret) < 32:
+                raise ValueError("PROFILE_RECOVERY_SECRET must be at least 32 characters")
+            key = hashlib.sha256(b"twiggy-profile-v1:" + recovery_secret.encode()).digest()
+            self.recovery = Fernet(base64.urlsafe_b64encode(key))
         self.hits = defaultdict(deque)
         self.engine = create_engine(
             URL.create("sqlite", database=path),
@@ -197,9 +205,42 @@ class Store:
                 raise Limited("Please wait a minute before trying again.")
             hits.append(current)
 
-    def account(self, mode, body, client):
-        self.limit(("account", client))
+    def recovery_slot(self, token):
+        with self.transaction() as sql:
+            uid = self.owner(sql, token)
+            email = sql("SELECT email FROM users WHERE id=?", (uid,)).scalar()
+            return digest(email) if email else None
+
+    def backup(self, token):
+        """Opt-in browser recovery. Never include sessions, order history or checkout state."""
+        if self.recovery is None:
+            return None
+        with self.transaction() as sql:
+            uid = self.owner(sql, token)
+            row = sql("SELECT email,salt,password,data FROM users WHERE id=?", (uid,)).one()
+            if not row.email:
+                return None
+            payload = dict(
+                email=row.email,
+                salt=row.salt,
+                verifier=row.password.hex(),
+                profile=json.loads(row.data)["profile"],
+            )
+        return self.recovery.encrypt(json.dumps(payload).encode()).decode()
+
+    def restore_candidate(self, email, backup):
+        if self.recovery is None or not isinstance(backup, str) or not 1 <= len(backup) <= 8192:
+            return None
+        try:
+            record = json.loads(self.recovery.decrypt(backup.encode(), ttl=60 * 86400))
+        except InvalidToken:
+            return None
+        return record if record["email"] == email else None
+
+    def account(self, mode, body, client, *, backup=None):
+        self.limit(("guest" if mode == "eval/token" else "account", client))
         email = salt = key = None
+        saved = None
         if mode != "eval/token":
             email = body.get("email", "")
             password = body.get("password", "")
@@ -216,19 +257,27 @@ class Store:
             email = email.strip().lower()
             with self.transaction() as sql:
                 row = sql("SELECT id,salt,password FROM users WHERE email=?", (email,)).first()
-            salt = row.salt if row else secrets.token_hex(32)
+            # Only consider a sealed record when the live account is absent.
+            if mode == "login" and not row:
+                saved = self.restore_candidate(email, backup)
+            salt = row.salt if row else saved["salt"] if saved else secrets.token_hex(32)
             # Matches the earlier app's stored scrypt settings.
             key = hashlib.scrypt(password.encode(), salt=salt.encode(), n=16384, r=8, p=1, dklen=64)
-            if mode == "login" and (not row or not hmac.compare_digest(row.password, key)):
+            expected = row.password if row else bytes.fromhex(saved["verifier"]) if saved else bytes(64)
+            if mode == "login" and (not hmac.compare_digest(expected, key) or not (row or saved)):
                 raise Unauthorized("Invalid login")
             if mode == "signup" and row:
                 raise Duplicate("Email already registered")
         with self.transaction() as sql:
-            if mode == "login":
+            if mode == "login" and not saved:
                 uid = row.id
             else:
-                fields = body.get(
-                    "profile", {k: v for k, v in body.items() if k not in ("email", "password")}
+                fields = (
+                    saved["profile"]
+                    if saved
+                    else body.get(
+                        "profile", {k: v for k, v in body.items() if k not in ("email", "password")}
+                    )
                 )
                 data = json.dumps(dict(profile=profile(fields), cart={}, orders=[], filters={}))
                 try:
@@ -241,7 +290,7 @@ class Store:
             token = secrets.token_hex(32)
             sql("DELETE FROM sessions WHERE expires<=?", (now(),))
             sql("INSERT INTO sessions VALUES(?,?,?)", (digest(token), uid, now() + 7 * 86400000))
-        return {"token": token}
+        return {"token": token, **({"restored": True} if saved else {})}
 
     @staticmethod
     def owner(sql, token):
@@ -298,4 +347,4 @@ class Store:
             return result
 
 
-store = Store(os.environ.get("DB_PATH") or "genie.sqlite")
+store = Store(os.environ.get("DB_PATH") or "genie.sqlite", os.getenv("PROFILE_RECOVERY_SECRET"))

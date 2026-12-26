@@ -11,9 +11,9 @@ from fastapi import Request
 from nicegui import ui
 from pydantic import ValidationError
 
-from browser import invoke, listen, read_session, save_session, speak
+from browser import invoke, listen, read_backup, read_session, save_backup, save_session, speak
 from commerce import ALLERGENS, CITIES, STAGES, RuleError
-from service import Unauthorized, store
+from service import Unauthorized, digest, store
 
 INDIA = ZoneInfo("Asia/Kolkata")
 DIETS = {"veg": "Vegetarian", "nonveg": "Non-vegetarian", "jain": "Jain", "eggetarian": "Eggetarian"}
@@ -128,7 +128,7 @@ class Page:
         ui.on("transcript", lambda e: self.prompt.set_value(str(e.args)[:500]))
         ui.on(
             "speech_error",
-            lambda: ui.notify("Speech unavailable. Check microphone access or type your request."),
+            self.speech_error,
         )
         ui.on("speech_end", self.mic.enable)
         await ui.context.client.connected()
@@ -153,6 +153,8 @@ class Page:
             await invoke(save_session, self.token, False)
             snapshot = self.api("state")
         self.loading.delete()
+        self.recovery_slot = store.recovery_slot(self.token) if self.member and store.recovery else None
+        self.saved = bool(self.recovery_slot and await invoke(read_backup, self.recovery_slot))
         self.main.set_visibility(True)
         self.render(snapshot)
         if re.fullmatch(r"#join=[a-f0-9]{64}", fragment):
@@ -160,6 +162,23 @@ class Page:
             self.library(True)
         # NiceGUI sends changes over the page's WebSocket. Timers belong to this client only.
         ui.timer(1.5, self.refresh)
+
+    def speech_error(self, event):
+        self.mic.enable()
+        hints = {
+            "audio-capture": "Check the selected microphone and Windows audio input.",
+            "no-speech": "No speech detected. Try speaking closer to the microphone.",
+            "not-allowed": "Check site and operating system microphone permissions.",
+            "network": "Check your internet connection and try again.",
+            "service-not-allowed": "Check browser speech service settings or use another browser.",
+            "language-not-supported": "This browser does not support en-IN speech input.",
+            "aborted": "The browser stopped listening. Try again.",
+            "unavailable": "Voice input is unavailable in this browser.",
+        }
+        code = str(event.args)
+        if code not in hints:
+            code = "unavailable"
+        ui.notify(f"Speech ({code}) · {hints[code]} You can also type.", type="warning")
 
     def record(self):
         self.mic.disable()
@@ -456,6 +475,13 @@ class Page:
                 await asyncio.sleep(0.055)
             s = result["state"]
             with self.feed:
+                if result["kind"] == "group":
+                    if s["cart"]["items"]:
+                        button(
+                            "New invite" if s["sharing"] else "Invite friends", self.invite_link, True
+                        )
+                    else:
+                        button("Explore menus", self.library, True)
                 if s["pending"] and result["kind"] in ("preview", "again"):
                     self.answered.append(
                         button(
@@ -529,7 +555,22 @@ class Page:
                 password = ui.input(
                     "Password (8+ characters)", password=True, password_toggle_button=True
                 ).classes("w-full")
-                small("Use demo credentials. Guest carts stay separate.")
+                small(
+                    "Use demo credentials. Guest carts stay separate. Free hosting may reset accounts."
+                )
+            remember = None
+            if store.recovery and (mode != "profile" or self.member):
+                remember = ui.checkbox(
+                    "Keep an encrypted profile backup on this device",
+                    value=mode == "profile" and self.saved,
+                )
+                small(
+                    "For 60 days you can sign in here after a reset using the same email and password. Carts and orders are excluded. Only use on a private device."
+                )
+                if mode == "login":
+                    small(
+                        "Existing backups are used automatically. To remove one, uncheck the option in Account and save."
+                    )
             if mode != "login":
                 with ui.row().classes(LINE):
                     city = ui.select(list(CITIES), label="City", value=p["city"]).classes("flex-1")
@@ -571,14 +612,44 @@ class Page:
                             fields.update({k: p[k] for k in ("lat", "lng") if k in p})
                     if mode == "profile":
                         snapshot = self.api("profile", **fields)
+                        if remember and self.recovery_slot:
+                            await invoke(
+                                save_backup,
+                                self.recovery_slot,
+                                store.backup(self.token) if remember.value else None,
+                            )
+                            self.saved = remember.value
                         dialog.close()
                         self.render(snapshot)
                         ui.notify("Preferences saved")
                     else:
                         data = dict(fields, email=email.value, password=password.value)
-                        reply = await asyncio.to_thread(store.account, mode, data, self.ip)
+                        slot = digest(email.value.strip().lower())
+                        backup = (
+                            await invoke(read_backup, slot) if remember and mode == "login" else None
+                        )
+                        reply = await asyncio.to_thread(
+                            store.account, mode, data, self.ip, backup=backup
+                        )
+                        if remember:
+                            await invoke(
+                                save_backup,
+                                slot,
+                                store.backup(reply["token"]) if remember.value or backup else None,
+                            )
                         await invoke(save_session, reply["token"], True)
+                        if reply.get("restored"):
+                            ui.notify(
+                                "Account restored. Please check your food preferences before ordering.",
+                                type="positive",
+                            )
+                            await asyncio.sleep(2)
                         ui.navigate.reload()
+                except Unauthorized:
+                    ui.notify(
+                        "Invalid login. Check your email and password. After a server reset, sign in from the browser with your saved backup.",
+                        type="warning",
+                    )
                 except (ValidationError, RuleError) as exc:
                     warning(exc)
                 finally:

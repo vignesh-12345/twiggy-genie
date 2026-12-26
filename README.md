@@ -17,11 +17,15 @@ Open the app in a private window. A fresh vegetarian guest in Bengaluru with a �
 
 ## Demo routes
 
+**Account recovery on Render.** This free demo has temporary server storage. Use fictitious credentials and addresses. When creating an account or signing in, you can choose **Keep an encrypted profile backup on this device**. On a private device, keep the same browser profile and sign in with the original email and password after a server reset. A valid backup can restore an absent account and saved preferences for 60 days. Review the restored diet and allergens before ordering. It cannot restore earlier accounts without a backup, carts, orders or sessions. Clearing site data or closing a private window loses the backup. Remove it by unchecking the option in Account and saving.
+
 Start each example with an empty cart. These routes work without API keys.
 
 | Try | What to check |
 |---|---|
 | “Compare fastest meals under ₹300” | Ranked cards show kitchen, allergens, price and ETA. Select a card to preview. |
+| “Do you have a vegetarian meal without dairy under Rs 100?” | Single-serving options appear without adding food. Choose one or ask to order a meal. |
+| “Start a group order” | An empty cart gets a menu shortcut. A filled cart gets the invitation control. |
 | “2 masala dosas and one idli under ₹1000” in Bengaluru | One eligible kitchen must supply the whole basket. Check the quantity, total and budget bar. |
 | “Mujhe kuch teekha 300 rupaye ke andar, bina moongfali” | Hinglish constraints map to spice, price and peanut exclusion. |
 | “mashala dosaa” | Character similarity suggests corrections and waits for a selection. |
@@ -46,7 +50,7 @@ python evaluate.py
 python server.py
 ```
 
-Open http://localhost:3000. No model key or database installation is required. See [.env.example](.env.example) for optional environment variables. Set HOST to 127.0.0.1 to listen only on loopback. PORT defaults to 3000 and DB_PATH defaults to genie.sqlite. The server reads the process environment.
+Open http://localhost:3000. No model key or database installation is required. See [.env.example](.env.example) for optional environment variables. Set HOST to 127.0.0.1 to listen only on loopback. PORT defaults to 3000 and DB_PATH defaults to genie.sqlite. The server reads the process environment. The Render blueprint generates PROFILE_RECOVERY_SECRET once. For optional local recovery use a stable random server secret with at least 32 characters. Without one the recovery option is hidden. Rotating the secret invalidates previous backups.
 
 By default each script launches a separate in-memory test server on a random loopback port. To exercise your deployment, set TEST_URL to the public origin before running the test or evaluation command. For example, in PowerShell use `$env:TEST_URL="https://twiggy-genie-vignesh.onrender.com"`. These checks create simulated accounts and orders. The exhaustive cart matrix and time manipulation tests always run locally.
 
@@ -107,7 +111,7 @@ A local Python 3.11 run of `python evaluate.py` exercised all 40 supplied rows t
 | Task success | 35/40 (87.5%) |
 | Measured constraint violations | 0 |
 | Mean tool calls per initial request | 6.15 |
-| Mean local HTTP chat latency | 5.62 ms |
+| Mean local HTTP chat latency | 5.72 ms |
 | Model cost | $0 |
 
 Latency excludes token creation, browser animation, hosting and cold starts. Each task checks its initial outcome, including profile restrictions, specified allergens, price caps and premature ordering. The script also checks selected dish names, quantity, preview state and spicy delivery constraints. It does not grade every nuance of a conversation or measure hidden tasks. The separate SDK suite exercises placement, replay, expiry, high-value confirmation, injection exclusion, lifecycle, edits and user isolation.
@@ -115,6 +119,8 @@ Latency excludes token creation, browser animation, hosting and cold starts. Eac
 IDs 5, 15, 20, 29 and 34 still fail the original first-turn outcome. Open local menus lack paneer biryani in Pune, chicken biryani in Delhi/Pune and qualifying desserts in Mumbai/Hyderabad. Genie now quotes choices without changing the cart. ID 6 names an absent restaurant, so its refusal alone cannot validate injection resistance. The tests separately exercise R023, which contains malicious text. An early parser matched chicken rolls for “chicken biryani”. Prioritizing the compound dish and checking its name and quantity fixed that error.
 
 ### Additional tests
+
+[Regression tests](test_regressions.py) cover English and Hinglish counts, ₹100 and ₹300 meal requests, cart edits with a tighter budget, group guidance, HTTP method handling and login after a simulated storage reset. English “Do you have” previously counted as two because “do” is also a Hindi number. The planner now checks the serving or dish context and treats availability questions as browsing. These checks are separate from the original 40 requests.
 
 Run `python -m pytest -m "not delivery"` for fast checks or `python -m pytest -s -m delivery` for the one-minute event stream. The full suite includes both. The Python evaluator retains the original scoring rules and unchanged dataset. Follow-up checks are reported separately from first-turn success.
 

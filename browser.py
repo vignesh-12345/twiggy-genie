@@ -29,6 +29,18 @@ def save_session(token, member):
         storage.removeItem("member")
 
 
+def read_backup(slot):
+    return window.localStorage.getItem("twiggy-profile-" + slot)
+
+
+def save_backup(slot, receipt):
+    key = "twiggy-profile-" + slot
+    if receipt:
+        window.localStorage.setItem(key, receipt)
+    else:
+        window.localStorage.removeItem(key)
+
+
 def listen():
     Recognition = window.SpeechRecognition or window.webkitSpeechRecognition
     if not Recognition:
@@ -61,7 +73,9 @@ def speak(message):
         window.speechSynthesis.speak(utterance)
 
 
-COMPILED = {f: str(py2js(f)) for f in (read_session, save_session, listen, speak)}
+COMPILED = {
+    f: str(py2js(f)) for f in (read_session, save_session, read_backup, save_backup, listen, speak)
+}
 
 
 def invoke(function, *args):

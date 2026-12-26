@@ -27,11 +27,10 @@ COUNTS = {
     "nine": 9,
     "ten": 10,
     "ek": 1,
-    "do": 2,
     "teen": 3,
 }
 COUNT = r"\b(" + "|".join(COUNTS) + r"|\d+)\b(?!\s*(?:min|rupee|rs|baje))"
-PRICE = r"(?:under|below|within|budget|₹|rs\.?|max|up to|less than)\s*₹?\s*(\d+)(?!\d|\s*min)"
+PRICE = r"(?:\b(?:under|below|within|budget(?: of)?|max|up to|less than)\s*[:=]?\s*(?:₹|rs\.?)?|₹|\brs\.?)\s*(\d+)(?!\d|\s*min)"
 DESSERT = r"chikki|jamun|rasmalai|custard|brownie"
 NORMAL = [
     (r"(\d),(\d{3})", r"\1\2"),
@@ -72,6 +71,14 @@ def normalize(text):
 def quantity(t, default=1):
     t = re.sub(PRICE, "", t)
     t = re.sub(r"\d(?:\.\d)?\+?\s*(?:stars?|rated|rating)|\d+\s*(?:ke andar|minutes?|mins?)", "", t)
+    # Hindi "do" needs a food or serving context. English questions never imply two.
+    for match in re.finditer(r"\bdo\s+([a-z]+)", t):
+        noun = match[1]
+        if noun in {"plate", "plates", "portion", "portions", "meal", "meals"} or any(
+            term.split()[0] == noun for term in TERMS
+        ):
+            t = t[: match.start()] + "two " + t[match.start(1) :]
+            break
     m = re.search(COUNT, t)
     if not m:
         return default
@@ -117,12 +124,17 @@ def familiar(u, d):
     return bonus
 
 
-def quotes(u, call, filters, count, reason, policy):
+def quotes(u, call, filters, count, reason, policy, shop=None):
     city = recipient(u)["city"]
     choices = []
 
     def collect(scope, query, slots, kind):
         kitchens = call("search_restaurants", query, scope)["restaurants"]
+        if shop:
+            kitchens = [r for r in kitchens if r["id"] == shop["id"]]
+        if u["cart"]:
+            rid = DISHES[next(iter(u["cart"]))]["restaurant_id"]
+            kitchens = [r for r in kitchens if r["id"] == rid]
         if reason in ("fastest", "cheapest"):
             kitchens.sort(key=lambda k: k["eta_minutes" if reason == "fastest" else "min_price"])
         options = []
@@ -175,7 +187,7 @@ def quotes(u, call, filters, count, reason, policy):
         intro = f"Here are your {reason} matches."
     if not choices:
         return None
-    u["offer"] = dict(choices=choices, policy=policy, expires=now() + 300000)
+    u["offer"] = dict(choices=choices, policy=policy, cart=u["cart"].copy(), expires=now() + 300000)
     intro += (
         " Choose a local option by number."
         if any(d["type"] != "gift" for d in choices)
@@ -201,7 +213,12 @@ def select(u, text, call, preview, ask):
     if not gift and (not choice or (not offer and text.isdigit())):
         return None
     index = int((gift or choice)[1])
-    if not offer or offer["expires"] <= now() or u["cart"] or not 1 <= index <= len(offer["choices"]):
+    if (
+        not offer
+        or offer["expires"] <= now()
+        or u["cart"] != offer.get("cart", {})
+        or not 1 <= index <= len(offer["choices"])
+    ):
         return ask("That quote is unavailable. What should I search for again?")
     d = offer["choices"][index - 1]
     if d["type"] == "gift" and (

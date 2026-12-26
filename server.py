@@ -98,9 +98,23 @@ class Transport:
 app.router.routes.append(Route("/mcp", Transport(), methods=["POST"]))
 
 
+@app.get("/mcp", include_in_schema=False)
+async def mcp_info():
+    return JSONResponse(
+        {"error": "Connect with a Streamable HTTP MCP client using POST and a bearer token."},
+        405,
+        headers={"Allow": "POST"},
+    )
+
+
 @app.get("/health")
 async def health():
-    return {"ok": True, "runtime": "python", "tools": len(TOOLS)}
+    return {
+        "ok": True,
+        "runtime": "python",
+        "tools": len(TOOLS),
+        "profile_recovery": store.recovery is not None,
+    }
 
 
 @app.post("/api/signup")

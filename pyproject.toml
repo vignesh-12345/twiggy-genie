@@ -1,6 +1,6 @@
 [tool.pytest.ini_options]
 markers = ["delivery: real-time 60-second delivery stream check"]
-testpaths = ["test_project.py"]
+testpaths = ["test_project.py", "test_regressions.py"]
 
 [tool.ruff]
 line-length = 105

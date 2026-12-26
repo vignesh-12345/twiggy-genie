@@ -59,6 +59,14 @@ def constraints(t, old):
     return f
 
 
+def policy_for(text, previous):
+    policy = {"constraints": constraints(text, previous.get("constraints", {}))}
+    limit = min([previous.get("limit", math.inf), *(int(p) for p in re.findall(PRICE, text))])
+    if math.isfinite(limit):
+        policy["limit"] = limit
+    return policy
+
+
 class Turn:
     def __init__(self, u):
         self.u = u
@@ -146,6 +154,24 @@ class Turn:
             return self.reply(order["restaurant"] + " · " + order["status"].replace("_", " "))
         c = self.call("view_cart")
         items = c["items"]
+        if re.fullmatch(
+            r"(?:please )?(?:(?:start|create|open|set up|share) )?(?:(?:a|the|my) )?(?:group order|group cart|shared cart|invite friends)(?: please)?",
+            t,
+        ):
+            if not items:
+                return self.reply(
+                    "Choose a dish first to pick the group’s restaurant. Then select Invite friends in your cart.",
+                    "group",
+                )
+            if u.get("group") and u["group"]["expires"] > now():
+                return self.reply(
+                    "Your group is open. New invite replaces the current link. Only you can check out.",
+                    "group",
+                )
+            return self.reply(
+                "Select Invite friends to create a 30-minute link. Friends can add dishes from your restaurant. Only you can check out.",
+                "group",
+            )
         kind = question.get("kind")
         answer = exact(t)
         if kind == "replacement" and answer:
@@ -173,25 +199,35 @@ class Turn:
             left = self.call("add_to_cart", dict(dish_id=target["id"], quantity=0))
             return self.preview() if left["total"] else self.reply("Cart cleared.")
         if re.search(
-            r"make (it|that) (?:\d+|one|two|three|four|five|ten)|change quantity|^(\d+|two|three|do|teen)( please)?$|^(add another|double it)",
+            r"make (it|that) (?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)|change quantity|^(\d+|one|two|three|four|five|six|seven|eight|nine|ten|teen)( please)?$|^(add another|double it)",
             t,
         ):
-            n = quantity(t)
+            n = quantity(t, None)
+            if kind == "quantity_total" and not named:
+                target = next((d for d in items if d["id"] == question["dish_id"]), None)
             if t.startswith("double it"):
                 n = 2 * (target["quantity"] if target else 1)
             if t.startswith("add another"):
                 n = 1 + (target["quantity"] if target else 0)
-            if not 1 <= n <= 99:
+            if n is None or not 1 <= n <= 99:
                 return self.ask("How many portions would you like, from 1 to 99?")
             if not items:
-                return self.ask(f"Which dish would you like {n} portions of?", kind="newDish", count=n)
+                return self.ask(
+                    f"Which dish would you like {n} portions of?",
+                    kind="newDish",
+                    count=n,
+                    policy=policy_for(t, u["filters"]),
+                )
             if not target:
                 return self.ask(
                     "Which cart item should I change?",
                     kind="quantity",
                     edit=t if t in ("double it", "add another") else f"make it {n}",
+                    policy=policy_for(t, u["filters"]),
                 )
-            self.call("add_to_cart", dict(dish_id=target["id"], set=True, quantity=n))
+            draft = dict(u, filters=policy_for(t, question.get("policy", u["filters"])))
+            self.call("add_to_cart", dict(dish_id=target["id"], set=True, quantity=n), draft)
+            u.update(draft)
             return self.preview()
         swap = bool(
             re.search("swap|replace|instead", t)
@@ -218,21 +254,25 @@ class Turn:
             (r for r in SHOPS.values() if re.search(re.escape(r["name"].lower()) + r"\b", t)), None
         )
         body = t.replace(shop["name"].lower(), "") if shop else t
+        explicit = quantity(body, None)
         q = (
             target["quantity"]
             if swap
             else past["quantity"]
             if usual
-            else quantity(body, question.get("count", 1))
+            else explicit
+            if explicit is not None
+            else 1
+            if re.search(r"\b(?:a|an|single)\b", body)
+            else question.get("count", 1)
         )
         if not 1 <= q <= 99:
             return self.ask("How many portions would you like, from 1 to 99?")
         previous = question.get("policy", u["filters"])
-        limit = min([previous.get("limit", math.inf), *(int(p) for p in re.findall(PRICE, body))])
-        f = constraints(t, previous.get("constraints", {}))
-        policy = dict(constraints=f.copy())
+        policy = policy_for(body, previous)
+        limit = policy.get("limit", math.inf)
+        f = policy["constraints"].copy()
         if math.isfinite(limit):
-            policy["limit"] = limit
             f["max_price"] = (limit - c["total"] + (q * target["price"] if swap else 0)) // q
         alternatives = list(dict.fromkeys(filter(None, map(exact, re.split(r"\s+(?:or|ya)\s+", t)))))
         if len(alternatives) > 1:
@@ -287,7 +327,8 @@ class Turn:
         if not shop and re.search(r"\bfrom [\w ]+\d+", t):
             return self.refuse("That restaurant isn’t listed here. Try another restaurant.")
         browse = re.search(
-            r"\b(compare|show me|suggest|options|fastest|cheapest|top rated|dikhao|batao)\b", t
+            r"\b(compare|show me|suggest|options|fastest|cheapest|top rated|dikhao|batao|do you have|do you offer|do you serve|what do you|can i see|just show|only show|don'?t add|do not add)\b",
+            t,
         )
         if not swap and not usual:
             parts = [
@@ -324,10 +365,13 @@ class Turn:
         if query:
             f["query"] = query.lower()
         can_offer = not items and not shop and not usual
-        if browse and can_offer:
+        if browse and not swap and not usual:
             reason = "fastest" if "fastest" in t else "cheapest" if "cheap" in t else "top"
-            if result := quotes(u, self.call, f, q, reason, policy):
+            if result := quotes(u, self.call, f, q, reason, policy, shop):
                 return result
+            return self.refuse(
+                "No matching options fit your current cart and restrictions. Nothing was added."
+            )
         kitchens = [
             r
             for r in self.call("search_restaurants", f)["restaurants"]
@@ -366,6 +410,17 @@ class Turn:
             )
 
         best = max(picks, key=score)
+        if (
+            not swap
+            and best["id"] in u["cart"]
+            and not re.search(r"\b(?:another|more|extra|again|add)\b", t)
+        ):
+            return self.ask(
+                f"{best['name']} is already in your cart. How many portions would you like in total?",
+                kind="quantity_total",
+                dish_id=best["id"],
+                policy=policy,
+            )
         draft = dict(u, filters=policy)
         args = dict(dish_id=best["id"], quantity=q)
         if swap:
