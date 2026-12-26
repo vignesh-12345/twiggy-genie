@@ -93,6 +93,8 @@
           <span id="count"></span>
         </div>
         <div id="basket"></div>
+        <div id="party"></div>
+        <button id="explore">Explore menus <span>↗</span></button>
         <div class="row rule">
           <h3>Food preferences</h3>
           <button id="edit">Edit</button>
@@ -109,6 +111,70 @@
         </details>
       </aside>
     </main>
+    <dialog id="library">
+      <div class="row">
+        <h2 id="libTitle">Explore menus</h2>
+        <button id="exitLib" aria-label="Close menus">✕</button>
+      </div>
+      <p id="libNote"></p>
+      <div id="inviteControls" hidden>
+        <input
+          id="nickname"
+          maxlength="28"
+          placeholder="Your name in this group"
+          aria-label="Nickname"
+        />
+        <button id="guestPrefs">Edit my food preferences</button>
+        <button id="refresh">Refresh cart</button>
+        <div id="shared"></div>
+      </div>
+      <div class="row">
+        <input
+          id="lookup"
+          type="search"
+          placeholder="Dish, cuisine or kitchen"
+          aria-label="Search menus"
+        />
+        <select id="sort" aria-label="Sort menus">
+          <option value="rating">Top rated</option>
+          <option value="time">Fastest</option>
+          <option value="price">Lowest price</option>
+        </select>
+      </div>
+      <div id="libStatus" role="status"></div>
+      <div id="results"></div>
+    </dialog>
+    <dialog id="share">
+      <div class="row">
+        <h2>Group order</h2>
+        <button id="closeShare" aria-label="Close invitation">✕</button>
+      </div>
+      <p>
+        Anyone with this link can see the shared cart and add dishes from this
+        restaurant for 30 minutes. Only you can place the order. A new link
+        replaces the old one.
+      </p>
+      <input id="invite" readonly aria-label="Invite link" hidden />
+      <button class="primary" id="copyInvite">Create invitation</button>
+    </dialog>
+    <dialog id="gift">
+      <form id="sendGift">
+        <div class="row">
+          <h2 id="giftTitle"></h2>
+          <button type="button" id="closeGift">✕</button>
+        </div>
+        <p id="giftNote"></p>
+        <label
+          >Recipient address<input
+            id="recipient"
+            required
+            minlength="3"
+            maxlength="180"
+            placeholder="Use a demo address"
+        /></label>
+        <button class="primary">Review gift order</button>
+      </form>
+    </dialog>
     <dialog id="modal">
       <form id="settings">
         <div class="row">

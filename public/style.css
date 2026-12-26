@@ -1,6 +1,143 @@
 * {
   box-sizing: border-box;
 }
+[hidden] {
+  display: none !important;
+}
+progress {
+  display: block;
+  width: 100%;
+  height: 8px;
+  margin: 10px 0;
+  accent-color: #eb652a;
+}
+.trip {
+  accent-color: #538458;
+}
+.warning {
+  color: #b23a15;
+}
+.muted,
+#party,
+#libStatus {
+  color: #596d5b;
+  font-size: 14px;
+}
+#party:not(:empty) {
+  padding: 12px 14px;
+  background: #f0f6e8;
+  border-radius: 14px;
+  margin: 0 0 14px;
+  overflow-wrap: anywhere;
+}
+#party button {
+  color: #284f32;
+  padding: 6px 6px 6px 0;
+}
+#explore {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  background: #f9f5eb;
+  padding: 12px 16px;
+}
+#explore:hover {
+  background: #f2e9d4;
+}
+#library {
+  width: min(730px, 95vw);
+  max-width: 95vw;
+  max-height: 90dvh;
+  border-radius: 24px;
+}
+#library[open] {
+  display: flex;
+  flex-direction: column;
+}
+#library p {
+  margin: 6px 0;
+}
+#library select {
+  width: 36%;
+}
+#library input,
+#library select {
+  min-width: 0;
+  margin-top: 4px;
+}
+#results,
+.choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+#results {
+  overflow: auto;
+  scrollbar-width: thin;
+}
+#libStatus {
+  margin: 8px 0;
+}
+#shared {
+  max-height: 65px;
+  overflow: auto;
+  font-weight: 600;
+}
+.choices {
+  margin-top: 14px;
+}
+.dish {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  background: #faf9f3;
+  padding: 15px;
+  border: 1px solid #ebe8de;
+  border-radius: 16px;
+  font-size: 14px;
+}
+.dish b {
+  font-size: 16px;
+  line-height: 1.25;
+}
+.dish small {
+  font-size: 12px;
+}
+.dish small:first-child {
+  font-weight: 600;
+  color: #446549;
+}
+.dish .pick {
+  margin-top: auto;
+  background: #e3edd7;
+  color: #25422c;
+}
+.dish .pick:hover {
+  background: #cbe6ad;
+}
+.trace > div {
+  padding: 5px 0;
+  border-bottom: 1px solid #eee;
+}
+.trace[open] {
+  max-height: 170px;
+  overflow: auto;
+}
+@media (max-width: 540px) {
+  .choices,
+  #results {
+    grid-template-columns: 1fr;
+  }
+  #library {
+    padding: 15px;
+  }
+  #library #inviteControls {
+    font-size: 12px;
+  }
+  #library .row h2 {
+    font-size: 18px;
+  }
+}
 body {
   margin: 0;
   background: #faf9f4;

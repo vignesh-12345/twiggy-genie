@@ -67,6 +67,8 @@ const shop = z.object({
 });
 const line = dish.extend({ quantity: num });
 const basket = {
+  delivery_city: str,
+  destination: str,
   items: z.array(line),
   total: num,
   eta_minutes: num,
@@ -79,6 +81,8 @@ const filters = {
   cuisine: str.optional(),
   city: str.optional(),
   veg: bool.optional(),
+  veg_type: z.enum(["veg", "egg", "nonveg"]).optional(),
+  savoury: bool.optional(),
   diet: diet.optional(),
   exclude_allergens: allergens.optional(),
   min_rating: num.optional(),
@@ -146,6 +150,20 @@ export function allowed(d, p) {
     !d.allergens.some((a) => p.allergens.includes(a))
   );
 }
+// Gift destinations are order-scoped. The saved address never migrates to another city.
+export function recipient(u) {
+  if (!u.gift) return u.profile;
+  const { lat, lng, ...p } = u.profile;
+  return { ...p, city: u.gift.city, address: u.gift.address };
+}
+export function resetCart(u) {
+  u.cart = {};
+  u.filters = {};
+  u.pending = null;
+  u.gift = null;
+  u.offer = null;
+  u.group = null;
+}
 function eta(r, d, p) {
   const [lat, lng] = cities[p.city],
     rad = Math.PI / 180;
@@ -169,15 +187,18 @@ function validate(d, p) {
   return r;
 }
 export function cart(u) {
+  const p = recipient(u);
   let restaurant = "";
   const items = Object.entries(u.cart).map(([id, quantity]) => {
     const d = byId.get(id),
-      r = validate(d, u.profile);
+      r = validate(d, p);
     restaurant = r.name;
-    return { ...d, quantity, eta_minutes: eta(r, d, u.profile) };
+    return { ...d, quantity, eta_minutes: eta(r, d, p) };
   });
   const total = items.reduce((s, d) => s + d.price * d.quantity, 0);
   return {
+    delivery_city: p.city,
+    destination: p.address,
     items,
     total,
     restaurant,
@@ -195,7 +216,7 @@ export function status(o) {
 export function run(u, name, args = {}) {
   check(Object.hasOwn(specs, name), "Unknown tool");
   const a = z.object(specs[name][1]).strict().parse(args),
-    p = u.profile;
+    p = recipient(u);
   if (name === "search_restaurants" || name === "get_menu") {
     const results = [];
     for (const { menu, ...r } of shops) {
@@ -217,19 +238,25 @@ export function run(u, name, args = {}) {
               allergens: a.exclude_allergens ?? [],
             }) &&
             (!a.veg || d.veg_type === "veg") &&
+            (!a.veg_type || d.veg_type === a.veg_type) &&
+            (!a.savoury || r.cuisine !== "Desserts") &&
             d.price <= (a.max_price ?? Infinity) &&
             d.spice_level >= (a.min_spice ?? 1) &&
             d.spice_level <= (a.max_spice ?? 5) &&
-            [r.cuisine, d.name, ...(a.restaurant_id ? [] : [r.name])].some((s) =>
-              s.toLowerCase().includes(a.query?.toLowerCase() ?? ""),
+            [r.cuisine, d.name, ...(a.restaurant_id ? [] : [r.name])].some(
+              (s) => s.toLowerCase().includes(a.query?.toLowerCase() ?? ""),
             ),
         )
         .map((d) => ({ ...d, eta_minutes: eta(r, d, p) }))
         .filter((d) => d.eta_minutes <= (a.max_eta_minutes ?? Infinity));
       const restaurant = {
         ...r,
-        eta_minutes: matches.length ? Math.min(...matches.map((d) => d.eta_minutes)) : 0,
-        min_price: matches.length ? Math.min(...matches.map((d) => d.price)) : 0,
+        eta_minutes: matches.length
+          ? Math.min(...matches.map((d) => d.eta_minutes))
+          : 0,
+        min_price: matches.length
+          ? Math.min(...matches.map((d) => d.price))
+          : 0,
       };
       if (a.restaurant_id) return { restaurant, dishes: matches };
       if (matches.length) results.push(restaurant);
@@ -255,7 +282,33 @@ export function run(u, name, args = {}) {
       next[d.id] = (a.set ? 0 : (next[d.id] ?? 0)) + a.quantity;
       check(next[d.id] <= 99, "Maximum 99 per dish");
     }
-    u.cart = next;
+    if (Object.keys(next).length) {
+      const proposed = cart({ ...u, cart: next });
+      const constraints = u.filters?.constraints ?? {};
+      if (a.quantity) {
+        check(
+          proposed.total <= (u.filters?.limit ?? Infinity),
+          "That exceeds your requested total. Clear the cart to start a new request.",
+        );
+        check(
+          proposed.items.every((item) =>
+            allowed(item, {
+              diet: constraints.diet ?? "nonveg",
+              allergens: constraints.exclude_allergens ?? [],
+            }),
+          ),
+          "This conflicts with your chat restrictions.",
+        );
+        check(
+          proposed.eta_minutes <= (constraints.max_eta_minutes ?? Infinity),
+          "That exceeds the requested delivery time.",
+        );
+      }
+      if (u.group && proposed.items[0].restaurant_id !== u.group.restaurant_id)
+        u.group = null;
+      u.cart = next;
+    } else resetCart(u);
+    u.offer = null;
     u.pending = null;
   }
   const c = cart(u);
@@ -290,9 +343,7 @@ export function run(u, name, args = {}) {
     }
     const o = { ...c, order_id: randomUUID(), created_at: Date.now() };
     u.orders.unshift(o);
-    u.cart = {};
-    u.pending = null;
-    u.filters = {};
+    resetCart(u);
     return { ...o, status: status(o) };
   }
   const o = u.orders.find((x) => x.order_id === a.order_id);

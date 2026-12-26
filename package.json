@@ -9,7 +9,10 @@
   "scripts": {
     "start": "node --experimental-sqlite server.js",
     "test": "node --experimental-sqlite test.js",
-    "eval": "node --experimental-sqlite eval.js"
+    "eval": "node --experimental-sqlite eval.js",
+    "advanced": "node --experimental-sqlite advanced.js",
+    "matrix": "node matrix.js",
+    "verify": "npm test && npm run advanced && npm run eval && npm run matrix"
   },
   "engines": {
     "node": "22.x"

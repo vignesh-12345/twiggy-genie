@@ -6,13 +6,24 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { specs, run, profile, cart, status } from "./commerce.js";
+import {
+  specs,
+  run,
+  profile,
+  cart,
+  status,
+  resetCart,
+  allowed,
+} from "./commerce.js";
 import { respond } from "./agent.js";
 const db = new DatabaseSync(process.env.DB_PATH || "genie.sqlite");
 db.exec(
   "CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,email TEXT UNIQUE,salt TEXT,password BLOB,data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY,uid INTEGER,expires INTEGER)",
 );
 const sql = (s) => db.prepare(s);
+db.exec(
+  "CREATE INDEX IF NOT EXISTS invite ON users(json_extract(data,'$.group.hash'))",
+);
 const secret = () => randomBytes(32).toString("hex");
 const digest = (s) => createHash("sha256").update(s).digest("hex");
 function issue(res, id) {
@@ -45,7 +56,13 @@ function state(u) {
     profile: u.profile,
     cart: cart(u),
     orders: u.orders.slice(0, 10).map((o) => ({ ...o, status: status(o) })),
-    pending: !!u.pending,
+    pending: !!u.pending && u.pending.expires_at > Date.now(),
+    previewVersion: u.pending ? digest(u.pending.confirmation_id) : null,
+    filters: u.filters,
+    sharing:
+      u.group?.expires > Date.now()
+        ? { expires: u.group.expires, contributions: u.group.contributions }
+        : null,
   };
 }
 const app = express();
@@ -130,22 +147,122 @@ app.put("/api/profile", (req, res) =>
   res.json(
     change(req.uid, (u) => {
       u.profile = profile.parse(req.body);
-      u.cart = {};
-      u.pending = null;
-      u.filters = {};
+      resetCart(u);
       return state(u);
     }),
   ),
+);
+// The invite is an add-only capability. It never exposes the host's account or checkout.
+app.post("/api/group/start", (req, res) => {
+  const code = secret();
+  const expires = Date.now() + 30 * 60000;
+  change(req.uid, (u) => {
+    const first = cart(u).items[0];
+    if (!first) throw Error("Start with a dish in your cart.");
+    u.group = {
+      hash: digest(code),
+      expires,
+      restaurant_id: first.restaurant_id,
+      contributions: [],
+    };
+  });
+  res.json({ code, expires });
+});
+app.post("/api/group/end", (req, res) =>
+  res.json(
+    change(req.uid, (u) => {
+      u.group = null;
+      return state(u);
+    }),
+  ),
+);
+app.post(
+  "/api/group/join",
+  rateLimit({ limit: 100, windowMs: 60000 }),
+  (req, res) => {
+    const { code, dish_id, nickname, quantity } = z
+      .object({
+        code: z.string().regex(/^[a-f0-9]{64}$/),
+        dish_id: z.string().optional(),
+        nickname: z.string().trim().min(1).max(28).default("Guest"),
+        quantity: z.number().int().min(1).max(5).default(1),
+      })
+      .strict()
+      .parse(req.body);
+    const visitor = read(req.uid);
+    const host = sql(
+      "SELECT id FROM users WHERE json_extract(data,'$.group.hash')=?",
+    ).get(digest(code));
+    if (!host) throw Error("This invite is closed.");
+    res.json(
+      change(host.id, (u) => {
+        const group = u.group;
+        if (
+          !group ||
+          group.hash !== digest(code) ||
+          group.expires <= Date.now()
+        )
+          throw Error("Invite expired.");
+        const { restaurant, dishes } = run(u, "get_menu", {
+          restaurant_id: group.restaurant_id,
+          ...u.filters?.constraints,
+        });
+        const room = (u.filters?.limit ?? Infinity) - cart(u).total;
+        const menu = dishes.filter(
+          (d) => allowed(d, visitor.profile) && d.price <= room,
+        );
+        if (dish_id) {
+          const dish = menu.find((d) => d.id === dish_id);
+          if (!dish || group.contributions.length >= 30)
+            throw Error("Cannot add this item.");
+          run(u, "add_to_cart", {
+            dish_id,
+            quantity,
+            restaurant_id: restaurant.id,
+          });
+          group.contributions.push({
+            nickname,
+            name: dish.name,
+            quantity,
+            amount: dish.price * quantity,
+          });
+        }
+        const { items, total } = cart(u);
+        return {
+          restaurant,
+          menu,
+          total,
+          items: items.map(({ name, quantity, price }) => ({
+            name,
+            quantity,
+            price,
+          })),
+        };
+      }),
+    );
+  },
 );
 app.post("/api/tools/:name", (req, res) =>
   res.json(change(req.uid, (u) => run(u, req.params.name, req.body))),
 );
 app.post("/api/chat", async (req, res) => {
   const message = z.string().trim().min(1).max(500).parse(req.body.message);
-  const result = change(req.uid, (u) => ({
-    ...respond(u, message),
-    state: state(u),
-  }));
+  const result = change(req.uid, (u) => {
+    if (
+      Object.hasOwn(req.body, "previewVersion") &&
+      req.body.previewVersion !==
+        (u.pending ? digest(u.pending.confirmation_id) : null) &&
+      /^(yes|haan|ha|han|confirm)\b/i.test(message)
+    ) {
+      return {
+        kind: "clarify",
+        message: "The preview changed. Please review the current cart again.",
+        trace: [],
+        state: state(u),
+      };
+    }
+    return { ...respond(u, message), state: state(u) };
+  });
   if (
     !req.accepts(["json", "text/event-stream"]) ||
     !req.headers.accept?.includes("text/event-stream")
@@ -153,12 +270,19 @@ app.post("/api/chat", async (req, res) => {
     return res.json(result);
   stream(res);
   for (const t of result.trace) send(res, { tool: t });
-  for (const chunk of result.message.match(/\S+\s*/g)) {
+  const streamedMessage = result.choices
+    ? result.message.split("\n")[0]
+    : result.message;
+  for (const chunk of streamedMessage.match(/\S+\s*/g)) {
     if (res.destroyed) return;
     send(res, { chunk });
     await new Promise((resolve) => setTimeout(resolve, 18));
   }
-  send(res, { state: result.state, kind: result.kind });
+  send(res, {
+    state: result.state,
+    kind: result.kind,
+    choices: result.choices,
+  });
   res.end();
 });
 function stream(res) {
@@ -176,6 +300,13 @@ app.get("/api/events", (req, res) => {
   stream(res);
   let previous = "";
   const timer = setInterval(() => {
+    if (
+      !sql("SELECT uid FROM sessions WHERE hash=? AND expires>?").get(
+        req.hash,
+        Date.now(),
+      )
+    )
+      return res.end();
     const latest = state(read(req.uid)),
       serialized = JSON.stringify(latest);
     if (previous !== serialized) send(res, latest);
@@ -223,12 +354,10 @@ app.post("/mcp", async (req, res) => {
 app.all("/mcp", (_, res) => res.set("Allow", "POST").sendStatus(405));
 app.use((err, req, res, next) => {
   if (res.headersSent) return next(err);
-  res
-    .status(400)
-    .json({
-      error:
-        err.issues?.[0]?.message ?? (err.code ? "Request failed" : err.message),
-    });
+  res.status(400).json({
+    error:
+      err.issues?.[0]?.message ?? (err.code ? "Request failed" : err.message),
+  });
 });
 export const server = app.listen(
   Number(process.env.PORT ?? 3000),
